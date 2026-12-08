@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# Lambda build artifacts
+backend/**/package/
+backend/**/*.zip
+.aws-sam/
+
+# Node (si se agrega tooling de frontend)
+node_modules/
+dist/
+build/
+
+# Entornos y secretos
+.env
+.env.*
+*.pem
+
+# Sistema / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
