@@ -1,11 +1,23 @@
+"""
+Orquestador del scraper multi-tienda.
+
+Antes este Lambda sabia extraer solo de Falabella. Ahora delega la extraccion
+real a un modulo por tienda (fuentes/falabella.py, fuentes/sodimac.py,
+fuentes/promart.py), cada uno verificado contra el sitio real y responsable
+de devolver productos ya normalizados al esquema comun de
+`fuentes/common.py`. Este archivo solo orquesta: decide que tienda+categoria
+tocan, reintenta paginas, y escribe el resultado en S3 + DynamoDB.
+
+Variables de entorno requeridas: BUCKET_NAME, TABLA_CATEGORIAS.
+"""
 import json
 import os
 import time
 import random
 from datetime import datetime, timezone, timedelta
 import boto3
-from bs4 import BeautifulSoup
-from curl_cffi import requests
+
+from fuentes import falabella, sodimac, promart
 
 s3 = boto3.client("s3")
 dynamodb = boto3.resource("dynamodb")
@@ -14,161 +26,108 @@ BUCKET_NAME = os.environ["BUCKET_NAME"]
 TABLA_CATEGORIAS = os.environ["TABLA_CATEGORIAS"]
 PERU_TZ = timezone(timedelta(hours=-5))
 
-def limpiar_numero(valor, es_entero=False):
-    if valor is None:
-        return None
-    try:
-        limpio = str(valor).replace("S/", "").replace(",", "").strip()
-        return int(float(limpio)) if es_entero else round(float(limpio), 2)
-    except (ValueError, TypeError):
-        return None
+FUENTES = {
+    "falabella": falabella,
+    "sodimac": sodimac,
+    "promart": promart,
+}
 
-def buscar_lista_productos(data):
-    if isinstance(data, dict):
-        if "results" in data and isinstance(data["results"], list) and len(data["results"]) > 0:
-            primero = data["results"][0]
-            if isinstance(primero, dict) and ("displayName" in primero or "productId" in primero):
-                return data["results"]
-        for value in data.values():
-            encontrado = buscar_lista_productos(value)
-            if encontrado:
-                return encontrado
-    elif isinstance(data, list):
-        for item in data:
-            encontrado = buscar_lista_productos(item)
-            if encontrado:
-                return encontrado
-    return []
+TIENDAS_POR_DEFECTO = ["falabella", "sodimac", "promart"]
+CATEGORIAS_POR_DEFECTO = [
+    "celulares", "televisores", "laptops", "freidora de aire", "zapatillas",
+]
 
-def extraer_precios_y_promos(item):
-    precios = {"normal": None, "internet": None, "cmr": None}
-    for p in item.get("prices", []):
-        tipo = str(p.get("type", "")).lower()
-        valores = p.get("price", [])
-        raw_val = valores[0] if isinstance(valores, list) and valores else valores
-        val = limpiar_numero(raw_val)
 
-        if "cmr" in tipo or "card" in tipo:
-            precios["cmr"] = val
-        elif "internet" in tipo or "event" in tipo:
-            precios["internet"] = val
-        elif "normal" in tipo:
-            precios["normal"] = val
+def procesar_tienda_categoria(tienda, busqueda, max_paginas=2):
+    """Extrae una categoria de UNA tienda y la guarda en S3 raw/."""
+    if tienda not in FUENTES:
+        raise ValueError(f"Tienda no soportada: {tienda} (usar una de {list(FUENTES)})")
+    conector = FUENTES[tienda]
 
-    promos = []
-    if item.get("discountBadge") and item["discountBadge"].get("label"):
-        promos.append(item["discountBadge"]["label"])
-    for badge in item.get("multipurposeBadges", []) + item.get("badges", []):
-        if isinstance(badge, dict) and badge.get("label"):
-            promos.append(badge["label"])
-
-    return precios, [pr for pr in promos if pr]
-
-def scrapear_pagina(busqueda, pagina=1):
-    url = f"https://www.falabella.com.pe/falabella-pe/search?Ntt={busqueda}&page={pagina}"
-    headers = {
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "es-PE,es;q=0.9,en;q=0.8",
-        "Referer": "https://www.falabella.com.pe/falabella-pe",
-    }
-    resp = requests.get(url, headers=headers, impersonate="chrome", timeout=20)
-    resp.raise_for_status()
-
-    soup = BeautifulSoup(resp.text, "html.parser")
-    script_tag = soup.find("script", id="__NEXT_DATA__")
-    if not script_tag:
-        return []
-
-    raw_json = json.loads(script_tag.string)
-    return buscar_lista_productos(raw_json)
-
-def procesar_categoria(busqueda, max_paginas=2):
     ahora = datetime.now(PERU_TZ)
     fecha_str = ahora.strftime("%Y-%m-%d")
     slug = busqueda.lower().strip().replace(" ", "_")
 
     catalogo = []
-    ranking = 1
-
     for pag in range(1, max_paginas + 1):
-        productos_raw = scrapear_pagina(busqueda, pagina=pag)
-        if not productos_raw:
+        productos = conector.buscar(busqueda, pagina=pag)
+        if not productos:
             break
-
-        for item in productos_raw:
-            precios, promos = extraer_precios_y_promos(item)
-            p_norm = precios["normal"]
-            p_web = precios["internet"] or p_norm
-            p_cmr = precios["cmr"]
-
-            mejor_precio = min([p for p in [p_norm, p_web, p_cmr] if p is not None], default=None)
-            descuento_pct = (
-                round(((p_norm - mejor_precio) / p_norm) * 100, 1)
-                if p_norm and mejor_precio and p_norm > mejor_precio
-                else 0.0
-            )
-
-            catalogo.append({
-                "fecha_extraccion": ahora.isoformat(),
-                "categoria_busqueda": busqueda.lower().strip(),
-                "ranking": ranking,
-                "product_id": str(item.get("productId", "")),
-                "sku_id": str(item.get("skuId", "")),
-                "nombre": item.get("displayName"),
-                "marca": item.get("brand"),
-                "seller": item.get("sellerName", "Falabella"),
-                "precio_normal": p_norm,
-                "precio_web": p_web,
-                "precio_cmr": p_cmr,
-                "mejor_precio": mejor_precio,
-                "descuento_real_pct": descuento_pct,
-                "promociones": promos,
-                "disponible": not bool(item.get("isOutOfStock", False)),
-                "rating": limpiar_numero(item.get("rating")),
-                "resenas": limpiar_numero(item.get("totalReviews"), es_entero=True) or 0,
-                "url": item.get("url")
-            })
-            ranking += 1
-
+        for p in productos:
+            p["fecha_extraccion"] = ahora.isoformat()
+            catalogo.append(p)
         if pag < max_paginas:
-            time.sleep(random.uniform(1.5, 2.5))
+            time.sleep(random.uniform(1.2, 2.2))
 
-    s3_key = f"raw/fecha={fecha_str}/categoria={slug}.json"
+    s3_key = f"raw/fecha={fecha_str}/tienda={tienda}/categoria={slug}.json"
     s3.put_object(
         Bucket=BUCKET_NAME,
         Key=s3_key,
         Body=json.dumps(catalogo, ensure_ascii=False),
-        ContentType="application/json"
+        ContentType="application/json",
     )
+    return {"tienda": tienda, "categoria": busqueda, "productos": len(catalogo), "s3_key": s3_key}
 
+
+def _registrar_categoria(busqueda, tiendas, total_productos, ahora):
+    slug = busqueda.lower().strip().replace(" ", "_")
     tabla = dynamodb.Table(TABLA_CATEGORIAS)
-    tabla.put_item(
-        Item={
-            "categoria_slug": slug,
-            "termino_busqueda": busqueda.lower().strip(),
-            "ultima_actualizacion": ahora.isoformat(),
-            "total_productos": len(catalogo),
-            "activa": True
-        }
-    )
+    tabla.put_item(Item={
+        "categoria_slug": slug,
+        "termino_busqueda": busqueda.lower().strip(),
+        "tiendas": tiendas,
+        "ultima_actualizacion": ahora.isoformat(),
+        "total_productos": total_productos,
+        "activa": True,
+    })
 
-    return {"categoria": busqueda, "productos": len(catalogo), "s3_key": s3_key}
+
+def procesar_categoria(busqueda, tiendas=None, max_paginas=2):
+    """Extrae una categoria en TODAS las tiendas indicadas (o las por defecto)."""
+    tiendas = tiendas or TIENDAS_POR_DEFECTO
+    ahora = datetime.now(PERU_TZ)
+    resultados = []
+    total = 0
+    for tienda in tiendas:
+        try:
+            r = procesar_tienda_categoria(tienda, busqueda, max_paginas=max_paginas)
+            total += r["productos"]
+            resultados.append(r)
+        except Exception as e:  # una tienda caida no debe tumbar a las demas
+            resultados.append({"tienda": tienda, "categoria": busqueda, "error": str(e)})
+        time.sleep(random.uniform(1.0, 2.0))
+    _registrar_categoria(busqueda, tiendas, total, ahora)
+    return {"categoria": busqueda, "tiendas": tiendas, "productos_total": total, "detalle": resultados}
+
 
 def lambda_handler(event, context):
-    if "categoria" in event:
+    event = event or {}
+
+    # Invocacion puntual: una sola tienda + categoria.
+    if "categoria" in event and "tienda" in event:
         paginas = int(event.get("paginas", 2))
-        res = procesar_categoria(event["categoria"], max_paginas=paginas)
+        res = procesar_tienda_categoria(event["tienda"], event["categoria"], max_paginas=paginas)
         return {"statusCode": 200, "body": res}
 
+    # Invocacion puntual: una categoria en todas sus tiendas configuradas.
+    if "categoria" in event:
+        paginas = int(event.get("paginas", 2))
+        tiendas = event.get("tiendas")  # opcional: ["falabella", "sodimac"]
+        res = procesar_categoria(event["categoria"], tiendas=tiendas, max_paginas=paginas)
+        return {"statusCode": 200, "body": res}
+
+    # Barrido completo: todas las categorias activas de DynamoDB, cada una en
+    # las tiendas que tenga configuradas (o las 3 por defecto si es un
+    # registro antiguo sin el campo "tiendas").
     tabla = dynamodb.Table(TABLA_CATEGORIAS)
     items = tabla.scan().get("Items", [])
-    categorias = [i["termino_busqueda"] for i in items if i.get("activa", True)] or [
-        "celulares", "televisores", "laptops", "freidora de aire", "zapatillas"
-    ]
+    categorias = [
+        (i["termino_busqueda"], i.get("tiendas", TIENDAS_POR_DEFECTO))
+        for i in items if i.get("activa", True)
+    ] or [(c, TIENDAS_POR_DEFECTO) for c in CATEGORIAS_POR_DEFECTO]
 
     resultados = []
-    for cat in categorias:
-        resultados.append(procesar_categoria(cat, max_paginas=2))
-        time.sleep(random.uniform(2.0, 3.5))
+    for termino, tiendas in categorias:
+        resultados.append(procesar_categoria(termino, tiendas=tiendas, max_paginas=2))
 
     return {"statusCode": 200, "procesadas": len(resultados), "detalle": resultados}

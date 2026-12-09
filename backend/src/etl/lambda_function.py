@@ -33,17 +33,30 @@ def obtener_fechas_disponibles():
 
 
 def leer_categorias_de_fecha(fecha_str):
+    """Lee raw/fecha=<fecha>/tienda=<t>/categoria=<slug>.json de TODAS las
+    tiendas y junta los productos de una misma categoria en una sola lista,
+    para poder comparar precios entre tiendas (rivales_banda_15,
+    vendedores_mismo_modelo). Tambien soporta el layout antiguo sin
+    "tienda=" (raw/fecha=<fecha>/categoria=<slug>.json), por compatibilidad
+    con datos ya guardados antes de este cambio."""
     prefijo = f"raw/fecha={fecha_str}/"
-    resp = s3.list_objects_v2(Bucket=BUCKET_NAME, Prefix=prefijo)
+    paginator = s3.get_paginator("list_objects_v2")
     datos_por_cat = {}
-    for obj in resp.get("Contents", []):
-        key = obj["Key"]
-        if not key.endswith(".json"):
-            continue
-        match = re.search(r"categoria=([^.]+)\.json$", key)
-        slug = match.group(1) if match else key
-        cuerpo = s3.get_object(Bucket=BUCKET_NAME, Key=key)["Body"].read().decode("utf-8")
-        datos_por_cat[slug] = json.loads(cuerpo)
+    for page in paginator.paginate(Bucket=BUCKET_NAME, Prefix=prefijo):
+        for obj in page.get("Contents", []):
+            key = obj["Key"]
+            if not key.endswith(".json"):
+                continue
+            match = re.search(r"categoria=([^.]+)\.json$", key)
+            slug = match.group(1) if match else key
+            cuerpo = s3.get_object(Bucket=BUCKET_NAME, Key=key)["Body"].read().decode("utf-8")
+            productos = json.loads(cuerpo)
+            tienda_match = re.search(r"tienda=([^/]+)/", key)
+            if tienda_match:
+                tienda = tienda_match.group(1)
+                for p in productos:
+                    p.setdefault("tienda", tienda)
+            datos_por_cat.setdefault(slug, []).extend(productos)
     return datos_por_cat
 
 
@@ -72,8 +85,9 @@ def auditar_promocion(item, prev_item):
 def procesar_categoria(slug, items_hoy, items_ayer):
     mapa_ayer = {}
     for it in items_ayer:
-        clave = it.get("sku_id") or it.get("product_id") or it.get("nombre")
-        if clave:
+        ident = it.get("sku_id") or it.get("product_id") or it.get("nombre")
+        if ident:
+            clave = (it.get("tienda"), ident)
             mapa_ayer[clave] = it
 
     precios_validos = [i["mejor_precio"] for i in items_hoy if i.get("mejor_precio")]
@@ -86,28 +100,51 @@ def procesar_categoria(slug, items_hoy, items_ayer):
     total = len(items_hoy)
     con_cmr = sum(1 for i in items_hoy if i.get("precio_cmr"))
     agotados = sum(1 for i in items_hoy if not i.get("disponible", True))
-    terceros = sum(1 for i in items_hoy if "falabella" not in str(i.get("seller", "")).lower())
+
+    def _es_tienda_propia(it):
+        # "Tercero" = un seller marketplace distinto al dueño de la tienda
+        # donde se encontro el producto (p. ej. un seller en Falabella que
+        # no es la propia Falabella). Antes esto solo comparaba contra
+        # "falabella", lo que marcaba como "tercero" el 100% de Sodimac y
+        # Promart apenas se sumaron esas tiendas.
+        tienda = str(it.get("tienda") or "falabella").lower()
+        seller = str(it.get("seller") or "").lower()
+        return tienda in seller or seller in tienda
+
+    terceros = sum(1 for i in items_hoy if not _es_tienda_propia(i))
 
     conteo_marcas = {}
     conteo_sellers = {}
+    conteo_tiendas = {}
     grupos_modelo = {}
 
     for it in items_hoy:
         marca = (it.get("marca") or "Sin marca").strip().upper()
         seller = (it.get("seller") or "Falabella").strip()
+        tienda = (it.get("tienda") or "falabella").strip()
         precio = it.get("mejor_precio")
+
+        conteo_tiendas.setdefault(tienda, {"tienda": tienda, "cantidad": 0, "precios": []})
+        conteo_tiendas[tienda]["cantidad"] += 1
+        if precio:
+            conteo_tiendas[tienda]["precios"].append(precio)
 
         conteo_marcas.setdefault(marca, {"marca": marca, "cantidad": 0, "precios": []})
         conteo_marcas[marca]["cantidad"] += 1
         if precio:
             conteo_marcas[marca]["precios"].append(precio)
 
-        conteo_sellers.setdefault(seller, {
+        # La MISMA razon social puede aparecer como seller en mas de una
+        # tienda (p. ej. "Sodimac" vendiendo en su propia tienda y tambien
+        # de marketplace dentro de Falabella), asi que se agrupa por
+        # (tienda, seller) y no solo por seller, para no mezclar esos casos.
+        clave_seller = (tienda, seller)
+        conteo_sellers.setdefault(clave_seller, {
             "seller": seller,
             "cantidad": 0,
-            "es_falabella": "falabella" in seller.lower()
+            "es_tienda_propia": _es_tienda_propia(it)
         })
-        conteo_sellers[seller]["cantidad"] += 1
+        conteo_sellers[clave_seller]["cantidad"] += 1
 
         mod_key = normalizar_modelo(it.get("nombre"))
         grupos_modelo.setdefault(mod_key, []).append(it)
@@ -127,14 +164,25 @@ def procesar_categoria(slug, items_hoy, items_ayer):
             "seller": v["seller"],
             "cantidad": v["cantidad"],
             "porcentaje": round((v["cantidad"] / total) * 100, 1) if total else 0,
-            "es_falabella": v["es_falabella"]
+            "es_tienda_propia": v["es_tienda_propia"]
         }
         for v in conteo_sellers.values()
     ], key=lambda x: x["cantidad"], reverse=True)
 
+    participacion_tiendas = sorted([
+        {
+            "tienda": v["tienda"],
+            "cantidad": v["cantidad"],
+            "porcentaje": round((v["cantidad"] / total) * 100, 1) if total else 0,
+            "precio_promedio": round(statistics.mean(v["precios"]), 2) if v["precios"] else None,
+        }
+        for v in conteo_tiendas.values()
+    ], key=lambda x: x["cantidad"], reverse=True)
+
     productos_enriquecidos = []
     for it in items_hoy:
-        clave = it.get("sku_id") or it.get("product_id") or it.get("nombre")
+        ident = it.get("sku_id") or it.get("product_id") or it.get("nombre")
+        clave = (it.get("tienda"), ident)
         prev = mapa_ayer.get(clave)
 
         resenas_hoy = it.get("resenas") or 0
@@ -163,13 +211,16 @@ def procesar_categoria(slug, items_hoy, items_ayer):
             p_min_b = precio_hoy * 0.85
             p_max_b = precio_hoy * 1.15
             for otro in items_hoy:
-                if otro.get("sku_id") == it.get("sku_id") and otro.get("nombre") == it.get("nombre"):
+                if (otro.get("tienda") == it.get("tienda")
+                        and otro.get("sku_id") == it.get("sku_id")
+                        and otro.get("nombre") == it.get("nombre")):
                     continue
                 p_otro = otro.get("mejor_precio")
                 if p_otro and p_min_b <= p_otro <= p_max_b:
                     rivales_banda.append({
                         "nombre": otro.get("nombre"),
                         "marca": otro.get("marca"),
+                        "tienda": otro.get("tienda"),
                         "seller": otro.get("seller"),
                         "mejor_precio": p_otro,
                         "precio_cmr": otro.get("precio_cmr"),
@@ -183,6 +234,7 @@ def procesar_categoria(slug, items_hoy, items_ayer):
         mod_key = normalizar_modelo(it.get("nombre"))
         mismo_modelo = sorted([
             {
+                "tienda": m.get("tienda"),
                 "seller": m.get("seller"),
                 "mejor_precio": m.get("mejor_precio"),
                 "precio_cmr": m.get("precio_cmr"),
@@ -200,7 +252,7 @@ def procesar_categoria(slug, items_hoy, items_ayer):
 
         productos_enriquecidos.append({
             **it,
-            "es_falabella": "falabella" in str(it.get("seller", "")).lower(),
+            "es_tienda_propia": _es_tienda_propia(it),
             "brecha_cmr_soles": brecha_cmr,
             "auditoria_promo": auditar_promocion(it, prev),
             "score_demanda": score,
@@ -228,10 +280,12 @@ def procesar_categoria(slug, items_hoy, items_ayer):
             "pct_agotados": round((agotados / total) * 100, 1) if total else 0,
             "pct_sellers_terceros": round((terceros / total) * 100, 1) if total else 0,
             "total_sellers": len(conteo_sellers),
-            "total_marcas": len(conteo_marcas)
+            "total_marcas": len(conteo_marcas),
+            "total_tiendas": len(conteo_tiendas)
         },
         "participacion_marcas": participacion_marcas,
         "participacion_sellers": participacion_sellers,
+        "participacion_tiendas": participacion_tiendas,
         "productos": productos_enriquecidos
     }
 
