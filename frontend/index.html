@@ -83,8 +83,8 @@
       </div>
     </section>
 
-    <!-- Participación de Marcas y Sellers -->
-    <section class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+    <!-- Participación de Marcas, Tiendas y Sellers -->
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-6">
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
         <h2 class="text-sm font-semibold text-white mb-1">Dominio de Marcas en Vitrina</h2>
         <p class="text-xs text-slate-400 mb-4">Participación de publicaciones y precio promedio por fabricante</p>
@@ -92,7 +92,13 @@
       </div>
 
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
-        <h2 class="text-sm font-semibold text-white mb-1">Mapa de Competencia: Falabella vs. Sellers</h2>
+        <h2 class="text-sm font-semibold text-white mb-1">Comparación entre Tiendas</h2>
+        <p class="text-xs text-slate-400 mb-4">Publicaciones y precio promedio por tienda (Falabella, Sodimac, Promart)</p>
+        <div id="lista-tiendas" class="space-y-3"></div>
+      </div>
+
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+        <h2 class="text-sm font-semibold text-white mb-1">Mapa de Competencia: Tienda vs. Sellers</h2>
         <p class="text-xs text-slate-400 mb-4">Quién controla los primeros resultados de búsqueda</p>
         <div id="lista-sellers" class="space-y-3"></div>
       </div>
@@ -123,6 +129,7 @@
           <thead>
             <tr class="border-b border-slate-800 text-xs text-slate-400 uppercase">
               <th class="py-3 px-2">Rank</th>
+              <th class="py-3 px-2">Tienda</th>
               <th class="py-3 px-2">Producto / Marca</th>
               <th class="py-3 px-2">Seller</th>
               <th class="py-3 px-2">Normal</th>
@@ -204,6 +211,7 @@
           <table class="w-full text-left text-xs">
             <thead class="bg-slate-950 text-slate-400">
               <tr>
+                <th class="p-2.5">Tienda</th>
                 <th class="p-2.5">Vendedor (Seller)</th>
                 <th class="p-2.5">Publicación</th>
                 <th class="p-2.5">Mejor Precio</th>
@@ -222,6 +230,7 @@
           <table class="w-full text-left text-xs">
             <thead class="bg-slate-950 text-slate-400">
               <tr>
+                <th class="p-2.5">Tienda</th>
                 <th class="p-2.5">Modelo Rival</th>
                 <th class="p-2.5">Marca</th>
                 <th class="p-2.5">Precio</th>
@@ -246,6 +255,17 @@
 
     function fmtSoles(val) {
       return val != null ? `S/ ${Number(val).toLocaleString("es-PE", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}` : "—";
+    }
+
+    // Colores por tienda (consistentes en toda la pantalla: tabla, badges, modal)
+    const TIENDA_ESTILO = {
+      falabella: { label: "Falabella", clase: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" },
+      sodimac:   { label: "Sodimac",   clase: "bg-orange-500/15 text-orange-300 border-orange-500/30" },
+      promart:   { label: "Promart",   clase: "bg-rose-500/15 text-rose-300 border-rose-500/30" },
+    };
+    function tiendaBadge(tienda) {
+      const t = TIENDA_ESTILO[tienda] || { label: tienda || "—", clase: "bg-slate-700/40 text-slate-300 border-slate-600" };
+      return `<span class="text-[11px] px-2 py-0.5 rounded-full border font-medium whitespace-nowrap ${t.clase}">${t.label}</span>`;
     }
 
     async function cargarDesdeS3() {
@@ -288,6 +308,38 @@
 
       select.onchange = () => renderizarCategoria(select.value);
       if (slugs.length > 0) renderizarCategoria(slugs[0]);
+
+      cargarCopiloto();
+    }
+
+    // --- Copiloto Ejecutivo con IA (AWS Bedrock) -----------------------------
+    // El resumen lo genera un Lambda aparte (backend/src/ai_assistant) y lo
+    // deja en processed/ai_summary.json, al lado del dashboard_snapshot.json.
+    // Si ese archivo todavia no existe (el Lambda no se ha desplegado o no
+    // ha corrido hoy), la tarjeta simplemente se queda oculta: no es un error.
+    async function cargarCopiloto() {
+      const base = S3_SNAPSHOT_URL.replace(/processed\/[^/]+$/, "processed/ai_summary.json");
+      try {
+        const resp = await fetch(base + "?t=" + Date.now());
+        if (!resp.ok) return;
+        const data = await resp.json();
+        mostrarCopiloto(data);
+      } catch (_e) {
+        // sin backend de IA desplegado todavia: no se muestra la tarjeta.
+      }
+    }
+
+    function mostrarCopiloto(data) {
+      if (!data || !data.resumen) return;
+      document.getElementById("copiloto-fecha").textContent = data.fecha ? `· ${data.fecha}` : "";
+      document.getElementById("copiloto-resumen").textContent = data.resumen;
+      const ul = document.getElementById("copiloto-acciones");
+      ul.innerHTML = (data.acciones || []).map(a => `
+        <li class="flex items-start gap-2 text-xs text-slate-300">
+          <span class="text-indigo-400 mt-0.5">▸</span><span>${a}</span>
+        </li>
+      `).join("");
+      document.getElementById("card-copiloto").classList.remove("hidden");
     }
 
     function renderizarCategoria(slug) {
@@ -333,6 +385,30 @@
         </div>
       `).join("");
 
+      // Barras Tiendas (Falabella / Sodimac / Promart)
+      const divTiendas = document.getElementById("lista-tiendas");
+      const tiendas = cat.participacion_tiendas || [];
+      divTiendas.innerHTML = tiendas.map(t => `
+        <div>
+          <div class="flex justify-between text-xs mb-1 items-center">
+            <span class="flex items-center gap-2">${tiendaBadge(t.tienda)} <span class="text-slate-500">(${t.cantidad})</span></span>
+            <span class="text-slate-400">${t.porcentaje}% • Prom ${fmtSoles(t.precio_promedio)}</span>
+          </div>
+          <div class="w-full bg-slate-800 rounded-full h-2">
+            <div class="bg-indigo-400 h-2 rounded-full" style="width: ${Math.min(100, t.porcentaje)}%"></div>
+          </div>
+        </div>
+      `).join("") || '<p class="text-xs text-slate-500">Sin datos de tienda para esta categoría.</p>';
+
+      // Selector de tienda: opciones segun lo que realmente trae esta categoría
+      const selectTienda = document.getElementById("select-tienda");
+      const seleccionPrevia = selectTienda.value || "todas";
+      selectTienda.innerHTML = '<option value="todas">Todas las tiendas</option>' + tiendas.map(t =>
+        `<option value="${t.tienda}">${(TIENDA_ESTILO[t.tienda] || {}).label || t.tienda} (${t.cantidad})</option>`
+      ).join("");
+      selectTienda.value = [...selectTienda.options].some(o => o.value === seleccionPrevia) ? seleccionPrevia : "todas";
+      selectTienda.onchange = aplicarFiltrosTabla;
+
       productosActuales = cat.productos || [];
       aplicarFiltrosTabla();
     }
@@ -340,6 +416,7 @@
     function aplicarFiltrosTabla() {
       const texto = document.getElementById("filtro-texto").value.toLowerCase().trim();
       const tipo = document.getElementById("filtro-tipo").value;
+      const tiendaSel = document.getElementById("select-tienda").value || "todas";
 
       const filtrados = productosActuales.filter(p => {
         const matchTexto = !texto ||
@@ -348,6 +425,7 @@
           (p.seller && p.seller.toLowerCase().includes(texto));
 
         if (!matchTexto) return false;
+        if (tiendaSel !== "todas" && p.tienda !== tiendaSel) return false;
         if (tipo === "cmr") return Boolean(p.precio_cmr);
         if (tipo === "terceros") return !p.es_tienda_propia;
         if (tipo === "agotados") return !p.disponible;
@@ -358,6 +436,7 @@
       tbody.innerHTML = filtrados.map((p, idx) => `
         <tr onclick="abrirDetalle(${idx})" class="hover:bg-slate-800/70 cursor-pointer transition">
           <td class="py-3 px-2 text-slate-400 font-mono text-xs">#${p.ranking}</td>
+          <td class="py-3 px-2">${tiendaBadge(p.tienda)}</td>
           <td class="py-3 px-2 max-w-xs">
             <div class="font-medium text-slate-100 line-clamp-1">${p.nombre || "Sin nombre"}</div>
             <div class="text-xs text-slate-400">${p.marca || "—"} • ★ ${p.rating || "—"} (${p.resenas || 0})</div>
@@ -400,17 +479,19 @@
       const tbodySellers = document.getElementById("modal-tabla-sellers");
       tbodySellers.innerHTML = (p.vendedores_mismo_modelo || []).map(v => `
         <tr>
+          <td class="p-2.5">${tiendaBadge(v.tienda)}</td>
           <td class="p-2.5 font-medium text-slate-200">${v.seller}</td>
           <td class="p-2.5 text-slate-400">${v.nombre}</td>
           <td class="p-2.5 font-bold text-white">${fmtSoles(v.mejor_precio)}</td>
           <td class="p-2.5 text-emerald-400">${fmtSoles(v.precio_cmr)}</td>
           <td class="p-2.5">${v.disponible ? '<span class="text-emerald-400">En stock</span>' : '<span class="text-rose-400">Agotado</span>'}</td>
         </tr>
-      `).join("") || '<tr><td colspan="5" class="p-3 text-slate-500">Sin vendedores duplicados detectados.</td></tr>';
+      `).join("") || '<tr><td colspan="6" class="p-3 text-slate-500">Sin vendedores duplicados detectados.</td></tr>';
 
       const tbodyRivales = document.getElementById("modal-tabla-rivales");
       tbodyRivales.innerHTML = (p.rivales_banda_15 || []).map(r => `
         <tr>
+          <td class="p-2.5">${tiendaBadge(r.tienda)}</td>
           <td class="p-2.5 font-medium text-slate-200">${r.nombre}</td>
           <td class="p-2.5 text-slate-400">${r.marca || "—"}</td>
           <td class="p-2.5 font-bold text-white">${fmtSoles(r.mejor_precio)}</td>
@@ -418,7 +499,7 @@
           <td class="p-2.5 text-slate-300">★ ${r.rating || "—"} (${r.resenas || 0})</td>
           <td class="p-2.5">${r.disponible ? '<span class="text-emerald-400">Activo</span>' : '<span class="text-rose-400">Agotado</span>'}</td>
         </tr>
-      `).join("") || '<tr><td colspan="6" class="p-3 text-slate-500">No hay otros modelos en esta banda de ±15%.</td></tr>';
+      `).join("") || '<tr><td colspan="7" class="p-3 text-slate-500">No hay otros modelos en esta banda de ±15%.</td></tr>';
 
       document.getElementById("modal-detalle").classList.remove("hidden");
     }
