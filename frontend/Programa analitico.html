@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RetailPulse PE — Inteligencia Competitiva Falabella</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans antialiased pb-24">
+
+  <!-- Barra superior -->
+  <header class="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 font-bold">
+          RP
+        </div>
+        <div>
+          <h1 class="text-lg font-bold tracking-tight text-white">RetailPulse <span class="text-emerald-400">PE</span></h1>
+          <p class="text-xs text-slate-400">Radar Interactivo de Precios, Stock y Demanda • Falabella Perú</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <span id="badge-fecha" class="text-xs px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+          Cargando datos...
+        </span>
+        <button onclick="cargarDesdeS3()" class="text-xs bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 px-3 py-1.5 rounded-lg transition">
+          ↻ Actualizar S3
+        </button>
+        <button onclick="exportarCSV()" class="text-xs bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 rounded-lg text-slate-200 transition">
+          ⬇ Exportar CSV
+        </button>
+        <label class="cursor-pointer text-xs bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 rounded-lg text-slate-300">
+          JSON local
+          <input type="file" id="input-json-local" accept=".json" class="hidden" />
+        </label>
+      </div>
+    </div>
+
+    <!-- Barra interactiva de Categorías (Píldoras) -->
+    <div class="max-w-7xl mx-auto px-4 py-2.5 border-t border-slate-800/70 flex items-center gap-2 overflow-x-auto" id="tabs-categorias">
+      <span class="text-xs text-slate-500">Cargando categorías...</span>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 py-6 space-y-6">
+
+    <div id="banner-error" class="hidden bg-amber-500/10 border border-amber-500/40 text-amber-200 px-4 py-3 rounded-xl text-sm"></div>
+
+    <!-- KPIs Dinámicos -->
+    <section class="grid grid-cols-2 md:grid-cols-5 gap-4">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <p class="text-xs text-slate-400">Precio Mediana Mercado</p>
+        <p id="kpi-mediana" class="text-2xl font-bold text-white mt-1">S/ —</p>
+        <p id="kpi-rango" class="text-xs text-slate-500 mt-1">Min — / Max —</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <p class="text-xs text-slate-400">Ofertas con Tarjeta CMR</p>
+        <p id="kpi-cmr-pct" class="text-2xl font-bold text-emerald-400 mt-1">—%</p>
+        <p id="kpi-cmr-ahorro" class="text-xs text-slate-400 mt-1">Ahorro prom: S/ —</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <p class="text-xs text-slate-400">Sellers Terceros</p>
+        <p id="kpi-sellers-pct" class="text-2xl font-bold text-sky-400 mt-1">—%</p>
+        <p id="kpi-sellers-total" class="text-xs text-slate-400 mt-1">— tiendas activas</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <p class="text-xs text-slate-400">Quiebre de Stock</p>
+        <p id="kpi-agotados" class="text-2xl font-bold text-rose-400 mt-1">—%</p>
+        <p class="text-xs text-slate-400 mt-1">Oportunidad de precio</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 col-span-2 md:col-span-1">
+        <p class="text-xs text-slate-400">Publicaciones Analizadas</p>
+        <p id="kpi-publicaciones" class="text-2xl font-bold text-indigo-400 mt-1">—</p>
+        <p id="kpi-modelos" class="text-xs text-slate-400 mt-1">— modelos únicos</p>
+      </div>
+    </section>
+
+    <!-- Barras Interactivas de Marcas y Sellers -->
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+        <div class="flex items-center justify-between mb-1">
+          <h2 class="text-sm font-semibold text-white">Dominio de Marcas en Vitrina</h2>
+          <span class="text-[11px] text-emerald-400">Clic en una marca para filtrar</span>
+        </div>
+        <p class="text-xs text-slate-400 mb-4">Participación de publicaciones y ticket promedio</p>
+        <div id="lista-marcas" class="space-y-2.5"></div>
+      </div>
+
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+        <div class="flex items-center justify-between mb-1">
+          <h2 class="text-sm font-semibold text-white">Mapa de Competencia: Falabella vs. Sellers</h2>
+          <span class="text-[11px] text-sky-400">Clic en un seller para filtrar</span>
+        </div>
+        <p class="text-xs text-slate-400 mb-4">Control de inventario y visibilidad en búsqueda</p>
+        <div id="lista-sellers" class="space-y-2.5"></div>
+      </div>
+    </section>
+
+    <!-- Panel Avanzado de Filtros y Tabla -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold text-white">Explorador de Productos y Auditoría Comercial</h2>
+          <p class="text-xs text-slate-400">
+            Mostrando <span id="contador-filtrados" class="text-white font-semibold">0</span> productos • Clic en una fila para ver rivales (±15%) o marca hasta 3 para comparar
+          </p>
+        </div>
+
+        <!-- Etiquetas de filtros activos (Marca / Seller) -->
+        <div id="chips-filtros-activos" class="flex flex-wrap items-center gap-2"></div>
+      </div>
+
+      <!-- Controles de búsqueda, rango de precio y ordenamiento -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+        <input id="filtro-texto" type="text" placeholder="Buscar modelo, marca o seller..."
+          class="lg:col-span-2 bg-slate-800 border border-slate-700 text-sm rounded-lg px-3 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500" />
+
+        <select id="filtro-tipo" class="bg-slate-800 border border-slate-700 text-sm rounded-lg px-3 py-2 text-slate-200">
+          <option value="todos">Estado: Todos</option>
+          <option value="cmr">Solo con Tarjeta CMR</option>
+          <option value="terceros">Solo Sellers Terceros</option>
+          <option value="falabella">Solo Vendido por Falabella</option>
+          <option value="agotados">Solo Agotados (Quiebre)</option>
+        </select>
+
+        <div class="flex items-center gap-1.5">
+          <input id="precio-min" type="number" placeholder="Min S/"
+            class="w-full bg-slate-800 border border-slate-700 text-sm rounded-lg px-2.5 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500" />
+          <input id="precio-max" type="number" placeholder="Max S/"
+            class="w-full bg-slate-800 border border-slate-700 text-sm rounded-lg px-2.5 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500" />
+        </div>
+
+        <select id="orden-tabla" class="bg-slate-800 border border-slate-700 text-sm rounded-lg px-3 py-2 text-slate-200">
+          <option value="demanda">Orden: Mayor Demanda</option>
+          <option value="precio_asc">Precio: Menor a Mayor</option>
+          <option value="precio_desc">Precio: Mayor a Menor</option>
+          <option value="cmr_desc">Mayor Ahorro CMR (S/)</option>
+          <option value="resenas_desc">Más Reseñas</option>
+          <option value="ranking_asc">Mejor Ranking Vitrina</option>
+        </select>
+
+        <button onclick="limpiarTodosFiltros()" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium rounded-lg px-3 py-2 text-slate-300 transition">
+          Limpiar filtros
+        </button>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr class="border-b border-slate-800 text-xs text-slate-400 uppercase">
+              <th class="py-3 px-2 w-8 text-center">Comp.</th>
+              <th class="py-3 px-2">Rank</th>
+              <th class="py-3 px-2">Producto / Marca</th>
+              <th class="py-3 px-2">Seller</th>
+              <th class="py-3 px-2">Normal</th>
+              <th class="py-3 px-2">Web</th>
+              <th class="py-3 px-2">CMR</th>
+              <th class="py-3 px-2">Auditoría Promo</th>
+              <th class="py-3 px-2">Demanda</th>
+              <th class="py-3 px-2">Stock</th>
+            </tr>
+          </thead>
+          <tbody id="tabla-productos" class="divide-y divide-slate-800/70"></tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Barra flotante de comparación lado a lado -->
+  <div id="barra-comparador" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40 bg-slate-900 border border-emerald-500/50 shadow-2xl rounded-2xl px-5 py-3 flex items-center gap-4">
+    <span class="text-xs text-slate-300">
+      <strong id="contador-comparar" class="text-emerald-400">0</strong>/3 productos seleccionados
+    </span>
+    <button onclick="abrirModalComparador()" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs px-4 py-2 rounded-lg transition">
+      Comparar lado a lado
+    </button>
+    <button onclick="limpiarComparacion()" class="text-xs text-slate-400 hover:text-white">
+      Quitar
+    </button>
+  </div>
+
+  <!-- Modal 1: Detalle de Rivales Directos (±15%) y Guerra de Sellers -->
+  <div id="modal-detalle" class="hidden fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5">
+      <div class="flex items-start justify-between gap-4 border-b border-slate-800 pb-4">
+        <div>
+          <span id="modal-marca" class="text-xs font-semibold uppercase text-emerald-400"></span>
+          <h3 id="modal-titulo" class="text-lg font-bold text-white mt-0.5"></h3>
+          <p id="modal-subtitulo" class="text-xs text-slate-400 mt-1"></p>
+        </div>
+        <button onclick="cerrarModal('modal-detalle')" class="text-slate-400 hover:text-white text-xl font-bold px-2">&times;</button>
+      </div>
+
+      <div>
+        <h4 class="text-sm font-semibold text-sky-400 mb-2">1. Guerra de Sellers sobre este mismo modelo</h4>
+        <div class="overflow-x-auto border border-slate-800 rounded-lg">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-950 text-slate-400">
+              <tr>
+                <th class="p-2.5">Vendedor (Seller)</th>
+                <th class="p-2.5">Publicación</th>
+                <th class="p-2.5">Mejor Precio</th>
+                <th class="p-2.5">Precio CMR</th>
+                <th class="p-2.5">Estado</th>
+              </tr>
+            </thead>
+            <tbody id="modal-tabla-sellers" class="divide-y divide-slate-800"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div>
+        <h4 class="text-sm font-semibold text-emerald-400 mb-2">2. Rivales directos en su banda de precio (±15%)</h4>
+        <div class="overflow-x-auto border border-slate-800 rounded-lg">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-950 text-slate-400">
+              <tr>
+                <th class="p-2.5">Modelo Rival</th>
+                <th class="p-2.5">Marca</th>
+                <th class="p-2.5">Precio</th>
+                <th class="p-2.5">Desc.</th>
+                <th class="p-2.5">Rating / Reseñas</th>
+                <th class="p-2.5">Stock</th>
+              </tr>
+            </thead>
+            <tbody id="modal-tabla-rivales" class="divide-y divide-slate-800"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Comparador Lado a Lado (hasta 3 productos) -->
+  <div id="modal-comparar" class="hidden fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-5xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-lg font-bold text-white">Comparativa Directa de Productos</h3>
+        <button onclick="cerrarModal('modal-comparar')" class="text-slate-400 hover:text-white text-xl font-bold px-2">&times;</button>
+      </div>
+      <div id="grid-comparacion" class="grid grid-cols-1 md:grid-cols-3 gap-4"></div>
+    </div>
+  </div>
+
+  <script>
+    const S3_SNAPSHOT_URL = "https://falabella-radar-yeison.s3.us-east-1.amazonaws.com/processed/dashboard_snapshot.json";
+
+    let snapshotGlobal = null;
+    let categoriaActiva = "__ALL__";
+    let productosBase = [];
+    let filtroMarca = null;
+    let filtroSeller = null;
+    let seleccionadosComparar = new Map();
+
+    function fmtSoles(val) {
+      return val != null ? `S/ ${Number(val).toLocaleString("es-PE", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}` : "—";
+    }
+
+    function mediana(arr) {
+      if (!arr.length) return 0;
+      const s = [...arr].sort((a, b) => a - b);
+      const mid = Math.floor(s.length / 2);
+      return s.length % 2 !== 0 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+    }
+
+    async function cargarDesdeS3() {
+      try {
+        const resp = await fetch(S3_SNAPSHOT_URL + "?t=" + Date.now());
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const data = await resp.json();
+        document.getElementById("banner-error").classList.add("hidden");
+        inicializarDashboard(data);
+      } catch (err) {
+        const banner = document.getElementById("banner-error");
+        banner.classList.remove("hidden");
+        banner.innerHTML = `No se pudo leer automáticamente desde S3 (${err.message}). Usa el botón <b>"JSON local"</b> arriba a la derecha.`;
+      }
+    }
+
+    document.getElementById("input-json-local").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        document.getElementById("banner-error").classList.add("hidden");
+        inicializarDashboard(JSON.parse(ev.target.result));
+      };
+      reader.readAsText(file);
+    });
+
+    function inicializarDashboard(data) {
+      snapshotGlobal = data;
+      document.getElementById("badge-fecha").textContent =
+        `Actualizado: ${data.fecha_datos} • ${data.resumen_global.total_productos} productos`;
+
+      const slugs = Object.keys(data.categorias || {});
+      categoriaActiva = slugs.length > 1 ? "__ALL__" : (slugs[0] || "__ALL__");
+      renderizarTabsCategorias();
+      seleccionarCategoria(categoriaActiva);
+    }
+
+    function renderizarTabsCategorias() {
+      const cont = document.getElementById("tabs-categorias");
+      const slugs = Object.keys(snapshotGlobal.categorias || {});
+      const totalGlobal = snapshotGlobal.resumen_global.total_productos;
+
+      let html = `
+        <button onclick="seleccionarCategoria('__ALL__')"
+          class="px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${
+            categoriaActiva === "__ALL__"
+              ? "bg-emerald-500 text-slate-950"
+              : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+          }">
+          Todas las categorías (${totalGlobal})
+        </button>
+      `;
+
+      slugs.forEach(slug => {
+        const cat = snapshotGlobal.categorias[slug];
+        const activo = categoriaActiva === slug;
+        html += `
+          <button onclick="seleccionarCategoria('${slug}')"
+            class="px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${
+              activo
+                ? "bg-emerald-500 text-slate-950"
+                : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+            }">
+            ${cat.nombre_visible} (${cat.kpis.total_publicaciones})
+          </button>
+        `;
+      });
+
+      cont.innerHTML = html;
+    }
+
+    function seleccionarCategoria(slug) {
+      categoriaActiva = slug;
+      filtroMarca = null;
+      filtroSeller = null;
+      renderizarTabsCategorias();
+
+      if (slug === "__ALL__") {
+        productosBase = [];
+        Object.values(snapshotGlobal.categorias || {}).forEach(cat => {
+          (cat.productos || []).forEach(p => {
+            productosBase.push({ ...p, _categoria: cat.nombre_visible });
+          });
+        });
+      } else {
+        const cat = snapshotGlobal.categorias[slug];
+        productosBase = (cat?.productos || []).map(p => ({ ...p, _categoria: cat.nombre_visible }));
+      }
+
+      actualizarKPIsYBarras(productosBase);
+      aplicarFiltrosTabla();
+    }
+
+    function actualizarKPIsYBarras(lista) {
+      const total = lista.length;
+      const precios = lista.map(p => p.mejor_precio).filter(Boolean);
+      const brechas = lista
+        .filter(p => p.precio_web && p.precio_cmr && p.precio_web > p.precio_cmr)
+        .map(p => p.precio_web - p.precio_cmr);
+      const conCmr = lista.filter(p => p.precio_cmr).length;
+      const agotados = lista.filter(p => !p.disponible).length;
+      const terceros = lista.filter(p => !p.es_falabella).length;
+
+      const marcasMap = {};
+      const sellersMap = {};
+      const modelosSet = new Set();
+
+      lista.forEach(p => {
+        const m = (p.marca || "SIN MARCA").trim().toUpperCase();
+        marcasMap[m] = marcasMap[m] || { marca: m, cantidad: 0, precios: [] };
+        marcasMap[m].cantidad++;
+        if (p.mejor_precio) marcasMap[m].precios.push(p.mejor_precio);
+
+        const s = (p.seller || "Falabella").trim();
+        sellersMap[s] = sellersMap[s] || { seller: s, cantidad: 0, es_falabella: p.es_falabella };
+        sellersMap[s].cantidad++;
+
+        if (p.nombre) modelosSet.add(p.nombre.toLowerCase().slice(0, 35));
+      });
+
+      document.getElementById("kpi-mediana").textContent = fmtSoles(mediana(precios));
+      document.getElementById("kpi-rango").textContent =
+        precios.length ? `Min ${fmtSoles(Math.min(...precios))} / Max ${fmtSoles(Math.max(...precios))}` : "Sin datos";
+      document.getElementById("kpi-cmr-pct").textContent = total ? `${((conCmr / total) * 100).toFixed(1)}%` : "0%";
+      document.getElementById("kpi-cmr-ahorro").textContent =
+        `Ahorro prom: ${fmtSoles(brechas.length ? brechas.reduce((a, b) => a + b, 0) / brechas.length : 0)}`;
+      document.getElementById("kpi-sellers-pct").textContent = total ? `${((terceros / total) * 100).toFixed(1)}%` : "0%";
+      document.getElementById("kpi-sellers-total").textContent = `${Object.keys(sellersMap).length} tiendas activas`;
+      document.getElementById("kpi-agotados").textContent = total ? `${((agotados / total) * 100).toFixed(1)}%` : "0%";
+      document.getElementById("kpi-publicaciones").textContent = total;
+      document.getElementById("kpi-modelos").textContent = `${modelosSet.size} modelos únicos`;
+
+      const topMarcas = Object.values(marcasMap).sort((a, b) => b.cantidad - a.cantidad).slice(0, 6);
+      document.getElementById("lista-marcas").innerHTML = topMarcas.map(m => {
+        const pct = total ? ((m.cantidad / total) * 100).toFixed(1) : 0;
+        const prom = m.precios.length ? m.precios.reduce((a, b) => a + b, 0) / m.precios.length : null;
+        const activo = filtroMarca === m.marca;
+        return `
+          <div onclick="toggleFiltroMarca('${m.marca.replace(/'/g, "\\'")}')"
+            class="cursor-pointer p-1.5 rounded-lg transition ${activo ? 'bg-emerald-500/15 ring-1 ring-emerald-500' : 'hover:bg-slate-800/60'}">
+            <div class="flex justify-between text-xs mb-1">
+              <span class="font-medium text-slate-200">${m.marca} <span class="text-slate-500">(${m.cantidad})</span></span>
+              <span class="text-slate-400">${pct}% • Prom ${fmtSoles(prom)}</span>
+            </div>
+            <div class="w-full bg-slate-800 rounded-full h-2">
+              <div class="bg-emerald-500 h-2 rounded-full" style="width: ${Math.min(100, pct)}%"></div>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      const topSellers = Object.values(sellersMap).sort((a, b) => b.cantidad - a.cantidad).slice(0, 6);
+      document.getElementById("lista-sellers").innerHTML = topSellers.map(s => {
+        const pct = total ? ((s.cantidad / total) * 100).toFixed(1) : 0;
+        const activo = filtroSeller === s.seller;
+        return `
+          <div onclick="toggleFiltroSeller('${s.seller.replace(/'/g, "\\'")}')"
+            class="cursor-pointer p-1.5 rounded-lg transition ${activo ? 'bg-sky-500/15 ring-1 ring-sky-500' : 'hover:bg-slate-800/60'}">
+            <div class="flex justify-between text-xs mb-1">
+              <span class="font-medium ${s.es_falabella ? 'text-amber-300' : 'text-slate-200'}">${s.seller}</span>
+              <span class="text-slate-400">${pct}% (${s.cantidad} SKUs)</span>
+            </div>
+            <div class="w-full bg-slate-800 rounded-full h-2">
+              <div class="${s.es_falabella ? 'bg-amber-400' : 'bg-sky-500'} h-2 rounded-full" style="width: ${Math.min(100, pct)}%"></div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function toggleFiltroMarca(marca) {
+      filtroMarca = filtroMarca === marca ? null : marca;
+      actualizarKPIsYBarras(productosBase);
+      aplicarFiltrosTabla();
+    }
+
+    function toggleFiltroSeller(seller) {
+      filtroSeller = filtroSeller === seller ? null : seller;
+      actualizarKPIsYBarras(productosBase);
+      aplicarFiltrosTabla();
+    }
+
+    function limpiarTodosFiltros() {
+      filtroMarca = null;
+      filtroSeller = null;
+      document.getElementById("filtro-texto").value = "";
+      document.getElementById("filtro-tipo").value = "todos";
+      document.getElementById("precio-min").value = "";
+      document.getElementById("precio-max").value = "";
+      document.getElementById("orden-tabla").value = "demanda";
+      actualizarKPIsYBarras(productosBase);
+      aplicarFiltrosTabla();
+    }
+
+    function renderizarChipsFiltros() {
+      const cont = document.getElementById("chips-filtros-activos");
+      let chips = "";
+      if (filtroMarca) {
+        chips += `<span class="text-xs px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1.5">
+          Marca: <b>${filtroMarca}</b>
+          <button onclick="toggleFiltroMarca('${filtroMarca.replace(/'/g, "\\'")}')" class="font-bold hover:text-white">&times;</button>
+        </span>`;
+      }
+      if (filtroSeller) {
+        chips += `<span class="text-xs px-2.5 py-1 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40 flex items-center gap-1.5">
+          Seller: <b>${filtroSeller}</b>
+          <button onclick="toggleFiltroSeller('${filtroSeller.replace(/'/g, "\\'")}')" class="font-bold hover:text-white">&times;</button>
+        </span>`;
+      }
+      cont.innerHTML = chips;
+    }
+
+    function aplicarFiltrosTabla() {
+      renderizarChipsFiltros();
+
+      const texto = document.getElementById("filtro-texto").value.toLowerCase().trim();
+      const tipo = document.getElementById("filtro-tipo").value;
+      const pMin = parseFloat(document.getElementById("precio-min").value);
+      const pMax = parseFloat(document.getElementById("precio-max").value);
+      const orden = document.getElementById("orden-tabla").value;
+
+      let filtrados = productosBase.filter(p => {
+        if (filtroMarca && (p.marca || "").trim().toUpperCase() !== filtroMarca) return false;
+        if (filtroSeller && (p.seller || "").trim() !== filtroSeller) return false;
+
+        if (texto) {
+          const match = (p.nombre && p.nombre.toLowerCase().includes(texto)) ||
+                        (p.marca && p.marca.toLowerCase().includes(texto)) ||
+                        (p.seller && p.seller.toLowerCase().includes(texto)) ||
+                        (p._categoria && p._categoria.toLowerCase().includes(texto));
+          if (!match) return false;
+        }
+
+        if (tipo === "cmr" && !p.precio_cmr) return false;
+        if (tipo === "terceros" && p.es_falabella) return false;
+        if (tipo === "falabella" && !p.es_falabella) return false;
+        if (tipo === "agotados" && p.disponible) return false;
+
+        if (!isNaN(pMin) && (p.mejor_precio == null || p.mejor_precio < pMin)) return false;
+        if (!isNaN(pMax) && (p.mejor_precio == null || p.mejor_precio > pMax)) return false;
+
+        return true;
+      });
+
+      filtrados.sort((a, b) => {
+        if (orden === "precio_asc") return (a.mejor_precio || 999999) - (b.mejor_precio || 999999);
+        if (orden === "precio_desc") return (b.mejor_precio || 0) - (a.mejor_precio || 0);
+        if (orden === "cmr_desc") return (b.brecha_cmr_soles || 0) - (a.brecha_cmr_soles || 0);
+        if (orden === "resenas_desc") return (b.resenas || 0) - (a.resenas || 0);
+        if (orden === "ranking_asc") return (a.ranking || 999) - (b.ranking || 999);
+        return (b.score_demanda || 0) - (a.score_demanda || 0);
+      });
+
+      document.getElementById("contador-filtrados").textContent = filtrados.length;
+      window._productosFiltrados = filtrados;
+
+      const tbody = document.getElementById("tabla-productos");
+      tbody.innerHTML = filtrados.map((p, idx) => {
+        const uid = `${p.sku_id || p.nombre}_${p.seller}`;
+        const checked = seleccionadosComparar.has(uid) ? "checked" : "";
+        return `
+          <tr onclick="abrirDetalle(${idx})" class="hover:bg-slate-800/70 cursor-pointer transition">
+            <td onclick="event.stopPropagation()" class="py-3 px-2 text-center">
+              <input type="checkbox" ${checked} onchange="toggleComparar(${idx}, this)"
+                class="rounded bg-slate-800 border-slate-600 text-emerald-500 focus:ring-0 cursor-pointer" />
+            </td>
+            <td class="py-3 px-2 text-slate-400 font-mono text-xs">#${p.ranking}</td>
+            <td class="py-3 px-2 max-w-xs">
+              <div class="font-medium text-slate-100 line-clamp-1">${p.nombre || "Sin nombre"}</div>
+              <div class="text-xs text-slate-400">
+                ${categoriaActiva === "__ALL__" ? `<span class="text-indigo-400">${p._categoria}</span> • ` : ""}
+                ${p.marca || "—"} • ★ ${p.rating || "—"} (${p.resenas || 0})
+              </div>
+            </td>
+            <td class="py-3 px-2 text-xs ${p.es_falabella ? 'text-amber-300 font-medium' : 'text-slate-300'}">${p.seller}</td>
+            <td class="py-3 px-2 text-xs text-slate-500 line-through">${fmtSoles(p.precio_normal)}</td>
+            <td class="py-3 px-2 text-xs font-semibold text-white">${fmtSoles(p.precio_web)}</td>
+            <td class="py-3 px-2 text-xs font-bold text-emerald-400">${fmtSoles(p.precio_cmr)}</td>
+            <td class="py-3 px-2">
+              <span class="text-xs px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
+                ${p.auditoria_promo}
+              </span>
+            </td>
+            <td class="py-3 px-2">
+              <div class="text-xs font-bold text-indigo-400">${p.score_demanda}/100</div>
+            </td>
+            <td class="py-3 px-2">
+              ${p.disponible
+                ? '<span class="text-xs px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400">Activo</span>'
+                : '<span class="text-xs px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 font-semibold">Agotado</span>'}
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    ["filtro-texto", "precio-min", "precio-max"].forEach(id =>
+      document.getElementById(id).addEventListener("input", aplicarFiltrosTabla)
+    );
+    ["filtro-tipo", "orden-tabla"].forEach(id =>
+      document.getElementById(id).addEventListener("change", aplicarFiltrosTabla)
+    );
+
+    function toggleComparar(idx, checkbox) {
+      const p = window._productosFiltrados[idx];
+      if (!p) return;
+      const uid = `${p.sku_id || p.nombre}_${p.seller}`;
+
+      if (checkbox.checked) {
+        if (seleccionadosComparar.size >= 3) {
+          checkbox.checked = false;
+          alert("Puedes comparar hasta 3 productos al mismo tiempo.");
+          return;
+        }
+        seleccionadosComparar.set(uid, p);
+      } else {
+        seleccionadosComparar.delete(uid);
+      }
+      actualizarBarraComparador();
+    }
+
+    function actualizarBarraComparador() {
+      const barra = document.getElementById("barra-comparador");
+      const n = seleccionadosComparar.size;
+      document.getElementById("contador-comparar").textContent = n;
+      if (n > 0) barra.classList.remove("hidden");
+      else barra.classList.add("hidden");
+    }
+
+    function limpiarComparacion() {
+      seleccionadosComparar.clear();
+      actualizarBarraComparador();
+      aplicarFiltrosTabla();
+    }
+
+    function abrirModalComparador() {
+      const items = Array.from(seleccionadosComparar.values());
+      const grid = document.getElementById("grid-comparacion");
+      grid.innerHTML = items.map(p => `
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
+          <div>
+            <span class="text-[11px] uppercase font-bold text-emerald-400">${p.marca || "MARCA"} • ${p._categoria || ""}</span>
+            <h4 class="text-sm font-bold text-white mt-1">${p.nombre}</h4>
+          </div>
+          <div class="space-y-1.5 text-xs border-t border-slate-800 pt-3">
+            <div class="flex justify-between"><span class="text-slate-400">Seller:</span><span class="text-slate-200 font-medium">${p.seller}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Precio Normal:</span><span class="text-slate-500 line-through">${fmtSoles(p.precio_normal)}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Precio Web:</span><span class="text-white font-semibold">${fmtSoles(p.precio_web)}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Precio CMR:</span><span class="text-emerald-400 font-bold">${fmtSoles(p.precio_cmr)}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Ahorro CMR:</span><span class="text-emerald-300">${fmtSoles(p.brecha_cmr_soles)}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Score Demanda:</span><span class="text-indigo-400 font-bold">${p.score_demanda}/100</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Rating / Reseñas:</span><span class="text-slate-200">★ ${p.rating || "—"} (${p.resenas || 0})</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Estado:</span><span>${p.disponible ? '<span class="text-emerald-400">En stock</span>' : '<span class="text-rose-400">Agotado</span>'}</span></div>
+          </div>
+        </div>
+      `).join("");
+      document.getElementById("modal-comparar").classList.remove("hidden");
+    }
+
+    function abrirDetalle(idx) {
+      const p = window._productosFiltrados[idx];
+      if (!p) return;
+
+      document.getElementById("modal-marca").textContent = `${p.marca || "MARCA"} • Score Demanda: ${p.score_demanda}/100`;
+      document.getElementById("modal-titulo").textContent = p.nombre;
+      document.getElementById("modal-subtitulo").textContent =
+        `Mejor precio actual: ${fmtSoles(p.mejor_precio)} | Banda de comparación (±15%): ${fmtSoles(p.mejor_precio * 0.85)} – ${fmtSoles(p.mejor_precio * 1.15)}`;
+
+      document.getElementById("modal-tabla-sellers").innerHTML = (p.vendedores_mismo_modelo || []).map(v => `
+        <tr>
+          <td class="p-2.5 font-medium text-slate-200">${v.seller}</td>
+          <td class="p-2.5 text-slate-400">${v.nombre}</td>
+          <td class="p-2.5 font-bold text-white">${fmtSoles(v.mejor_precio)}</td>
+          <td class="p-2.5 text-emerald-400">${fmtSoles(v.precio_cmr)}</td>
+          <td class="p-2.5">${v.disponible ? '<span class="text-emerald-400">En stock</span>' : '<span class="text-rose-400">Agotado</span>'}</td>
+        </tr>
+      `).join("") || '<tr><td colspan="5" class="p-3 text-slate-500">Sin vendedores duplicados detectados.</td></tr>';
+
+      document.getElementById("modal-tabla-rivales").innerHTML = (p.rivales_banda_15 || []).map(r => `
+        <tr>
+          <td class="p-2.5 font-medium text-slate-200">${r.nombre}</td>
+          <td class="p-2.5 text-slate-400">${r.marca || "—"}</td>
+          <td class="p-2.5 font-bold text-white">${fmtSoles(r.mejor_precio)}</td>
+          <td class="p-2.5 text-emerald-400">${r.descuento_real_pct ? `-${r.descuento_real_pct}%` : "—"}</td>
+          <td class="p-2.5 text-slate-300">★ ${r.rating || "—"} (${r.resenas || 0})</td>
+          <td class="p-2.5">${r.disponible ? '<span class="text-emerald-400">Activo</span>' : '<span class="text-rose-400">Agotado</span>'}</td>
+        </tr>
+      `).join("") || '<tr><td colspan="6" class="p-3 text-slate-500">No hay otros modelos en esta banda de ±15%.</td></tr>';
+
+      document.getElementById("modal-detalle").classList.remove("hidden");
+    }
+
+    function cerrarModal(id) {
+      document.getElementById(id).classList.add("hidden");
+    }
+
+    function exportarCSV() {
+      const lista = window._productosFiltrados || [];
+      if (!lista.length) return;
+      const headers = ["Categoria", "Ranking", "Marca", "Producto", "Seller", "Precio_Normal", "Precio_Web", "Precio_CMR", "Auditoria_Promo", "Score_Demanda", "Rating", "Resenas", "Disponible"];
+      const filas = lista.map(p => [
+        `"${(p._categoria || "").replace(/"/g, '""')}"`,
+        p.ranking || "",
+        `"${(p.marca || "").replace(/"/g, '""')}"`,
+        `"${(p.nombre || "").replace(/"/g, '""')}"`,
+        `"${(p.seller || "").replace(/"/g, '""')}"`,
+        p.precio_normal ?? "",
+        p.precio_web ?? "",
+        p.precio_cmr ?? "",
+        `"${(p.auditoria_promo || "").replace(/"/g, '""')}"`,
+        p.score_demanda ?? "",
+        p.rating ?? "",
+        p.resenas ?? "",
+        p.disponible ? "Activo" : "Agotado"
+      ].join(","));
+
+      const csv = "\uFEFF" + [headers.join(","), ...filas].join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `falabella_radar_${categoriaActiva}_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    cargarDesdeS3();
+  </script>
+</body>
+</html>
